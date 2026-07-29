@@ -44,7 +44,6 @@ import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ConfigChanged;
-import net.runelite.client.events.NpcLootReceived;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.game.ItemStack;
 import net.runelite.client.plugins.Plugin;
@@ -67,11 +66,30 @@ public class OsgsPlugin extends Plugin
 
 	private static final long HEARTBEAT_SECONDS = 60L;
 
-	/** "Your Kree'arra kill count is: 47." */
+	/**
+	 * "Your Kree'arra kill count is: 47."
+	 * <p>
+	 * Only standard boss kills use this wording. Several entries in {@link #BOSS_NAMES} are raids
+	 * or skilling/minigame activities that announce completions differently ("Your completed
+	 * Chambers of Xeric count is: 5.", "Your subdued Wintertodt count is: 5.", "Your Gauntlet
+	 * completion count is: 5.", "Your Barrows chest count is: 5."). Those are deliberately not
+	 * matched here — they are tracked through the loot events instead, which is sufficient for the
+	 * web tool. See the notes on {@link #BOSS_NAMES} and {@link #BOSS_ALIASES}.
+	 */
 	static final Pattern KILL_COUNT_PATTERN = Pattern.compile("Your (.+) kill count is: (\\d+)\\.");
 
-	/** The 16 presets from the web tool. "Custom" is a placeholder and never matches chat. */
+	/**
+	 * The web tool's preset list (the {@code n:} display names from its {@code BOSSES[]} array),
+	 * kept in the tool's own order. These are the canonical names written to Firebase, so they must
+	 * stay byte-identical to the tool's display names or its boss cards will not group events.
+	 * "Custom" is a placeholder and never matches chat.
+	 * <p>
+	 * A handful of these never match the in-game text directly — "Bandos" is announced as
+	 * "General Graardor", "Barrows Chests" arrives as "Barrows", and so on. {@link #BOSS_ALIASES}
+	 * maps the in-game wording onto these display names.
+	 */
 	private static final List<String> BOSS_NAMES = Arrays.asList(
+		// Original 16 presets, in the tool's original order.
 		"Kree'arra",
 		"Vet'ion",
 		"Vorkath",
@@ -79,7 +97,7 @@ public class OsgsPlugin extends Plugin
 		"Tormented Demon",
 		"Abyssal Sire",
 		"Cerberus",
-		"General Graardor",
+		"Bandos",
 		"Kraken",
 		"TzTok-Jad",
 		"Sarachnis",
@@ -87,8 +105,101 @@ public class OsgsPlugin extends Plugin
 		"Dagannoth Rex",
 		"Corporeal Beast",
 		"Nightmare",
-		"Custom"
+		"Custom",
+		// Expanded list (2026-07-28) covering the rest of the hiscores boss/activity table.
+		"Amoxliatl",
+		"Araxxor",
+		"Artio",
+		"Barrows Chests",
+		"Bryophyta",
+		"Callisto",
+		"Calvar'ion",
+		"Chambers of Xeric",
+		"Chambers of Xeric: Challenge Mode",
+		"Chaos Fanatic",
+		"Commander Zilyana",
+		"Crazy Archaeologist",
+		"Dagannoth Prime",
+		"Dagannoth Supreme",
+		"Deranged Archaeologist",
+		"Doom of Mokhaiotl",
+		"Duke Sucellus",
+		"Giant Mole",
+		"Grotesque Guardians",
+		"Hespori",
+		"Kalphite Queen",
+		"King Black Dragon",
+		"K'ril Tsutsaroth",
+		"Lunar Chests",
+		"Mimic",
+		"Nex",
+		"Phosani's Nightmare",
+		"Obor",
+		"Phantom Muspah",
+		"Scorpia",
+		"Scurrius",
+		"Shellbane Gryphon",
+		"Skotizo",
+		"Sol Heredit",
+		"Spindel",
+		"Tempoross",
+		"The Gauntlet",
+		"The Corrupted Gauntlet",
+		"The Hueycoatl",
+		"The Leviathan",
+		"The Royal Titans",
+		"The Whisperer",
+		"Theatre of Blood",
+		"Theatre of Blood: Hard Mode",
+		"Thermonuclear Smoke Devil",
+		"Tombs of Amascut",
+		"Tombs of Amascut: Expert Mode",
+		"TzKal-Zuk",
+		"Vardorvis",
+		"Venenatis",
+		"Wintertodt",
+		"Yama",
+		"Zalcano",
+		"Alchemical Hydra"
 	);
+
+	/**
+	 * In-game wording -> canonical display name, for the presets whose chat text or NPC/event name
+	 * differs from the tool's {@code n:} value. Everything not listed here matches directly.
+	 * <p>
+	 * The loot-event names below were read out of RuneLite's own {@code LootTrackerPlugin}
+	 * constants, so they track what {@code LootReceived} actually posts.
+	 * <p>
+	 * Note on the difficulty variants ("Chambers of Xeric: Challenge Mode", "Theatre of Blood: Hard
+	 * Mode", "Tombs of Amascut: Expert Mode"): RuneLite posts raid loot under the base raid name
+	 * only, with no mode suffix, so those three entries can never match an incoming event. They are
+	 * kept so the plugin list mirrors the tool's, but in practice their kills and loot land on the
+	 * base raid entry.
+	 */
+	private static final Map<String, String> BOSS_ALIASES = buildAliases();
+
+	private static Map<String, String> buildAliases()
+	{
+		final Map<String, String> aliases = new HashMap<>();
+		// Chat/NPC name differs from the tool's display name.
+		aliases.put("General Graardor", "Bandos");
+		aliases.put("The Nightmare", "Nightmare");
+		aliases.put("The Mimic", "Mimic");
+		// Grotesque Guardians drop as the NPC "Dusk"; the kill-count line says "Grotesque Guardians".
+		aliases.put("Dusk", "Grotesque Guardians");
+		// The Gauntlet's loot comes from the Hunllef, not from an event named after the raid.
+		aliases.put("Crystalline Hunllef", "The Gauntlet");
+		aliases.put("Corrupted Hunllef", "The Corrupted Gauntlet");
+		// Chest/minigame loot event names, per RuneLite's LootTrackerPlugin.
+		aliases.put("Barrows", "Barrows Chests");
+		aliases.put("Lunar Chest", "Lunar Chests");
+		aliases.put("Fortis Colosseum", "Sol Heredit");
+		aliases.put("Supply crate (Wintertodt)", "Wintertodt");
+		aliases.put("Reward cart (Wintertodt)", "Wintertodt");
+		aliases.put("Reward pool (Tempoross)", "Tempoross");
+		aliases.put("Casket (Tempoross)", "Tempoross");
+		return aliases;
+	}
 
 	@Inject
 	private Client client;
@@ -241,17 +352,22 @@ public class OsgsPlugin extends Plugin
 		postTimeline(payload);
 	}
 
-	// NPC/boss kills fire NpcLootReceived (from LootManager). This is the main path for the presets.
-	@Subscribe
-	public void onNpcLootReceived(NpcLootReceived event)
-	{
-		if (event.getNpc() != null)
-		{
-			handleLoot(event.getNpc().getName(), event.getItems());
-		}
-	}
-
-	// LootReceived covers event/chest-style sources (raids, Barrows, etc.) that don't post NpcLootReceived.
+	/**
+	 * {@link LootReceived} is the single authoritative loot event for this plugin — do not add a
+	 * second loot subscriber.
+	 * <p>
+	 * RuneLite's Loot Tracker funnels every loot source through its own {@code addLoot(...)}, which
+	 * re-broadcasts the drop as a {@link LootReceived}. That makes it a superset: it covers NPC
+	 * kills (which also post {@code NpcLootReceived} separately) as well as the chest/event sources
+	 * such as raids, Barrows, and Wintertodt crates that never post an NPC event at all.
+	 * <p>
+	 * Subscribing to {@code NpcLootReceived} as well means a boss kill is handled twice and every
+	 * item is written to Firebase twice, which is exactly what happened in production (a single
+	 * Zulrah drop produced two rows for each of its three items). That subscriber has been removed.
+	 * <p>
+	 * Trade-off worth knowing: because this event originates in the Loot Tracker plugin, loot is
+	 * only recorded while RuneLite's Loot Tracker is enabled. Kill-count tracking is unaffected.
+	 */
 	@Subscribe
 	public void onLootReceived(LootReceived event)
 	{
@@ -259,8 +375,8 @@ public class OsgsPlugin extends Plugin
 	}
 
 	/**
-	 * Shared handler for both loot events. Runs on the client thread (both events are posted there),
-	 * so {@link ItemManager#getItemComposition(int)} is safe to call directly.
+	 * Runs on the client thread (the event is posted there), so
+	 * {@link ItemManager#getItemComposition(int)} is safe to call directly.
 	 */
 	private void handleLoot(String sourceName, Collection<ItemStack> stacks)
 	{
@@ -282,7 +398,10 @@ public class OsgsPlugin extends Plugin
 			final int id = stack.getId();
 			final int qty = stack.getQuantity();
 			final String name = itemManager.getItemComposition(id).getName();
-			final long gp = (long) itemManager.getItemPrice(id) * qty;
+			// "gp" is the PER-UNIT GE price, matching the Firebase schema {name, qty, gp}.
+			// The web tool multiplies by qty itself, so multiplying here too inflated stack values
+			// by a factor of qty (200 law runes stored as 24,000 each, displayed as 4.8M).
+			final long gp = itemManager.getItemPrice(id);
 
 			final JsonObject item = new JsonObject();
 			item.addProperty("name", name);
@@ -385,8 +504,9 @@ public class OsgsPlugin extends Plugin
 	}
 
 	/**
-	 * Builds the lowercase-name -> canonical-name lookup from the built-in presets plus a
-	 * comma-separated list of custom names. Pure and static so it can be unit tested.
+	 * Builds the lowercase-name -> canonical-name lookup from the built-in presets and their
+	 * in-game aliases, plus a comma-separated list of custom names. Custom names are applied last
+	 * so a user can still override a preset. Pure and static so it can be unit tested.
 	 */
 	static Map<String, String> buildTrackedBosses(String customCsv)
 	{
@@ -397,6 +517,10 @@ public class OsgsPlugin extends Plugin
 			{
 				tracked.put(preset.toLowerCase(), preset);
 			}
+		}
+		for (Map.Entry<String, String> alias : BOSS_ALIASES.entrySet())
+		{
+			tracked.put(alias.getKey().toLowerCase(), alias.getValue());
 		}
 		if (customCsv != null)
 		{
