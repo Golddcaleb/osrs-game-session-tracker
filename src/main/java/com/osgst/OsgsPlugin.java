@@ -49,6 +49,7 @@ import net.runelite.client.game.ItemStack;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.plugins.loottracker.LootReceived;
+import net.runelite.http.api.loottracker.LootRecordType;
 import okhttp3.OkHttpClient;
 
 @Slf4j
@@ -59,10 +60,13 @@ import okhttp3.OkHttpClient;
 )
 public class OsgsPlugin extends Plugin
 {
-	/** Firebase paths, all under gamenight/plugin/ — the existing tool data is never touched. */
-	private static final String PATH_TIMELINE = "gamenight/plugin/timeline";
-	private static final String PATH_START_MARKER = "gamenight/plugin/session/startMarker";
-	private static final String PATH_PRESENCE = "gamenight/plugin/presence";
+	/**
+	 * Firebase path roots. Everything is written under {@code <root>/} — the existing tool data is
+	 * never touched. {@link OsgsConfig#devPaths()} swaps the live root for the dev one so plugin
+	 * changes can be verified against the same database without writing into live session data.
+	 */
+	private static final String ROOT_LIVE = "gamenight/plugin";
+	private static final String ROOT_DEV = "gamenight_dev/plugin";
 
 	private static final long HEARTBEAT_SECONDS = 60L;
 
@@ -371,24 +375,22 @@ public class OsgsPlugin extends Plugin
 	@Subscribe
 	public void onLootReceived(LootReceived event)
 	{
-		handleLoot(event.getName(), event.getItems());
+		handleLoot(event.getName(), event.getType(), event.getItems());
 	}
 
 	/**
 	 * Runs on the client thread (the event is posted there), so
 	 * {@link ItemManager#getItemComposition(int)} is safe to call directly.
+	 * <p>
+	 * Every loot event is sent, whatever its source. Boss-list matching is an enrichment field
+	 * ({@code bossName}), not a gate — slayer trash, superior spawns and other off-list sources are
+	 * reported with {@code bossName: null} and grouped dashboard-side from {@code source}.
 	 */
-	private void handleLoot(String sourceName, Collection<ItemStack> stacks)
+	private void handleLoot(String sourceName, @Nullable LootRecordType sourceType,
+		Collection<ItemStack> stacks)
 	{
 		if (!config.trackingEnabled())
 		{
-			return;
-		}
-
-		final String canonical = normalizeBoss(sourceName);
-		if (canonical == null)
-		{
-			// Only track loot from known bosses; skips skilling/pickpocket/etc.
 			return;
 		}
 
@@ -415,13 +417,46 @@ public class OsgsPlugin extends Plugin
 			return;
 		}
 
+		postTimeline(buildLootPayload(playerName, sourceName, sourceType,
+			normalizeBoss(sourceName), System.currentTimeMillis(), items));
+	}
+
+	/**
+	 * Builds the {@code loot} timeline payload. Pure and static so the schema contract shared with
+	 * the web tool can be unit tested. Key order matches the contract document.
+	 * <p>
+	 * {@code bossName} is written as JSON {@code null} when the source is not on the boss list.
+	 * Firebase drops null-valued keys on write, so the stored event simply has no {@code bossName} —
+	 * which is what the dashboard already expects for an unmatched source.
+	 */
+	static JsonObject buildLootPayload(@Nullable String player, @Nullable String sourceName,
+		@Nullable LootRecordType sourceType, @Nullable String bossName, long ts, JsonArray items)
+	{
 		final JsonObject payload = new JsonObject();
 		payload.addProperty("type", "loot");
-		payload.addProperty("player", playerName);
-		payload.addProperty("bossName", canonical);
-		payload.addProperty("ts", System.currentTimeMillis());
+		payload.addProperty("player", player);
+		payload.addProperty("source", sourceName);
+		payload.addProperty("sourceType", (sourceType == null ? LootRecordType.UNKNOWN : sourceType).name());
+		payload.addProperty("bossName", bossName);
+		payload.addProperty("ts", ts);
 		payload.add("items", items);
-		postTimeline(payload);
+		return payload;
+	}
+
+	/** Pure and static so the live/dev split can be unit tested. */
+	static String pathTimeline(boolean dev)
+	{
+		return (dev ? ROOT_DEV : ROOT_LIVE) + "/timeline";
+	}
+
+	static String pathStartMarker(boolean dev)
+	{
+		return (dev ? ROOT_DEV : ROOT_LIVE) + "/session/startMarker";
+	}
+
+	static String pathPresence(boolean dev)
+	{
+		return (dev ? ROOT_DEV : ROOT_LIVE) + "/presence";
 	}
 
 	private void postTimeline(JsonObject payload)
@@ -435,7 +470,7 @@ public class OsgsPlugin extends Plugin
 		{
 			return;
 		}
-		fb.post(PATH_TIMELINE, payload.toString());
+		fb.post(pathTimeline(config.devPaths()), payload.toString());
 	}
 
 	private void sendHeartbeat()
@@ -454,7 +489,8 @@ public class OsgsPlugin extends Plugin
 		{
 			return;
 		}
-		fb.put(PATH_PRESENCE + "/" + sanitizeKey(name), Long.toString(System.currentTimeMillis()));
+		fb.put(pathPresence(config.devPaths()) + "/" + sanitizeKey(name),
+			Long.toString(System.currentTimeMillis()));
 	}
 
 	private void markSessionStart()
@@ -465,7 +501,7 @@ public class OsgsPlugin extends Plugin
 			sendChatMessage("Set a Firebase URL before marking a session start.");
 			return;
 		}
-		fb.put(PATH_START_MARKER, Long.toString(System.currentTimeMillis()));
+		fb.put(pathStartMarker(config.devPaths()), Long.toString(System.currentTimeMillis()));
 		sendChatMessage("Game session start marked.");
 	}
 

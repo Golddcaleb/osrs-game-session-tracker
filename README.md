@@ -16,10 +16,11 @@ so the web tool can show a live session timeline and online presence.
 
 - **Kill detection** — parses the game chat line `Your <Boss> kill count is: <N>.` and
   records a kill event when the boss matches the tracked list.
-- **Loot detection** — listens to RuneLite's `NpcLootReceived` (NPC/boss kills) and
-  `LootReceived` (event/chest sources) and records each drop with GE value, scoped to the
-  **local player only**. Loot from untracked sources (skilling, pickpocketing, random NPCs)
-  is ignored.
+- **Loot detection** — listens to RuneLite's `LootReceived` (the single authoritative loot
+  event, covering NPC kills as well as chest/event sources) and records **every** drop with
+  its GE value, scoped to the **local player only**. Nothing is filtered out: slayer trash,
+  superior spawns and pickpocketing all get sent, tagged with their raw `source` and
+  `sourceType`. Matching the boss list only adds a `bossName` field — it is no longer a gate.
 - **Presence heartbeat** — every 60 seconds, writes a timestamp so the web tool can show
   you as online.
 - **Mark Session Start** — a config toggle that stamps the session start time in Firebase.
@@ -38,13 +39,15 @@ Open the plugin's config panel in RuneLite:
 | **Player name override** | Override the reported name. Blank = your logged-in display name. |
 | **Enable tracking** | Master on/off. When off, nothing is sent anywhere. |
 | **Send presence heartbeat** | Toggle the 60s online heartbeat. |
-| **Custom bosses / NPCs** | Comma-separated extra names to track beyond the 16 presets. |
+| **Custom bosses / NPCs** | Comma-separated extra names to track beyond the presets. Only affects `bossName` enrichment — loot is sent either way. |
 | **Mark Session Start** | Tick to stamp the session start time; it resets itself like a button. |
+| **Use dev database paths** | Write under `gamenight_dev/plugin/` instead of `gamenight/plugin/`, so plugin changes can be tested against the same database without touching live session data. |
 
 ## Firebase paths written
 
-The plugin only ever writes under `gamenight/plugin/`. The existing web-tool schema under
-`gamenight/` (`meta`, `steps`, `session`, `wom`, `photos`, `bigTickets`) is **never touched**.
+The plugin only ever writes under `gamenight/plugin/` (or `gamenight_dev/plugin/` with *Use dev
+database paths* on). The existing web-tool schema under `gamenight/` (`meta`, `steps`, `session`,
+`wom`, `photos`, `bigTickets`) is **never touched**.
 
 ```
 gamenight/plugin/
@@ -56,13 +59,29 @@ gamenight/plugin/
 Event shapes:
 
 ```jsonc
-// kill
+// kill — still gated on the boss list
 { "type": "kill", "player": "Golddcaleb", "bossName": "Kree'arra", "ts": 1720000000000, "kc": 47 }
 
-// loot
-{ "type": "loot", "player": "Golddcaleb", "bossName": "Kree'arra", "ts": 1720000000000,
-  "items": [ { "name": "Armadyl chestplate", "qty": 1, "gp": 8200000 } ] }
+// loot — sent for every source
+{ "type": "loot", "player": "Golddcaleb", "source": "General Graardor", "sourceType": "NPC",
+  "bossName": "Bandos", "ts": 1720000000000,
+  "items": [ { "name": "Bandos chestplate", "qty": 1, "gp": 15000000 } ] }
+
+// loot from an off-list source — bossName is null, the web tool groups it by `source`
+{ "type": "loot", "player": "Golddcaleb", "source": "Cave horror", "sourceType": "NPC",
+  "bossName": null, "ts": 1720000000000,
+  "items": [ { "name": "Big bones", "qty": 1, "gp": 320 } ] }
 ```
+
+- `source` — the raw in-game source name, unmodified, always present. Note it can differ from
+  `bossName` ("General Graardor" vs. the web tool's "Bandos").
+- `sourceType` — `LootRecordType.name()`: one of `NPC` / `PLAYER` / `PICKPOCKET` / `EVENT` /
+  `UNKNOWN`. Always present.
+- `bossName` — the web tool's display name when the source matches the tracked list, else JSON
+  `null` (Firebase drops null keys, so the stored event simply has no `bossName`).
+
+This shape is a contract shared verbatim with the web tool and is locked by
+`OsgsLootPayloadTest`; change one side and you must change the other.
 
 ## Building
 
@@ -82,9 +101,17 @@ Plugin Hub builds with **Java 11**, so build locally with a JDK that Gradle 8.10
 
 - `OsgsParsingTest` covers the kill-count regex and boss normalization (preset + custom,
   case-insensitive, scoped).
-- In-game: confirm a kill line produces a `timeline` `kill` event, a boss drop produces a
-  `loot` event, presence updates ~every 60s, and *Mark Session Start* writes `startMarker`.
-- Point the Firebase URL at a `gamenight_dev`-style test database while validating.
+- `OsgsLootPayloadTest` locks the `loot` payload to the shared schema contract and checks the
+  live/dev path split.
+- Turn on *Use dev database paths* first, so in-game validation writes under
+  `gamenight_dev/plugin/` and never into live session data.
+- In-game: confirm a kill line produces a `timeline` `kill` event, presence updates ~every 60s,
+  and *Mark Session Start* writes `startMarker`.
+- In-game: kill something on the boss list **and** something off it (slayer trash). Both must
+  produce a `loot` event; the off-list one should have `bossName` absent/null with `source` and
+  `sourceType` populated. Eyeball the raw JSON in the Firebase console against the shapes above.
+- In-game: confirm the kill-count path is unaffected — a kill-count line should still only post
+  when the boss is on the tracked list.
 
 ## Plugin Hub compliance
 

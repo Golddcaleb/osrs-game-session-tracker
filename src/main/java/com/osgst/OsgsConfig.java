@@ -134,4 +134,18 @@ public interface OsgsConfig extends Config
 	{
 		return false;
 	}
+
+	@ConfigItem(
+		keyName = "devPaths",
+		name = "Use dev database paths",
+		description = "Write to gamenight_dev/plugin/* instead of gamenight/plugin/*, so plugin changes "
+			+ "can be tested against the same database without touching live session data. Leave off "
+			+ "unless you are developing the plugin.",
+		position = 8,
+		section = connectionSection
+	)
+	default boolean devPaths()
+	{
+		return false;
+	}
 }
