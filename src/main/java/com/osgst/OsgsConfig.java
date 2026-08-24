@@ -29,9 +29,11 @@ public interface OsgsConfig extends Config
 
 	@ConfigSection(
 		name = "Third-party data notice",
-		description = "This plugin sends your OSRS display name, boss kill counts and loot data to a "
+		description = "This plugin sends your OSRS display name, boss kill counts and loot data (item "
+			+ "name, item ID, quantity and GE value, plus the name and type of what dropped it) to a "
 			+ "personal Firebase Realtime Database (a third-party server not controlled by RuneLite) "
-			+ "that you configure below. Nothing is sent until you enter a Firebase URL. No data leaves "
+			+ "that you configure below. If you set a room code, that code is also sent, as part of "
+			+ "the destination path. Nothing is sent until you enter a Firebase URL. No data leaves "
 			+ "your client if 'Enable tracking' is off. The plugin never reads other players' data and "
 			+ "never modifies the game.",
 		position = 0,
@@ -88,12 +90,31 @@ public interface OsgsConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "roomCode",
+		name = "Room code (optional)",
+		description = "Leave this blank unless you have been given a room code — blank is the normal "
+			+ "setting and keeps everything working exactly as before. When set, session data is sent "
+			+ "to rooms/<code>/ instead of the shared default path, so only people using the same code "
+			+ "see it. The code is lowercased, anything outside a-z 0-9 - _ is removed (a space in "
+			+ "\"My Room\" makes it \"myroom\"), and it is cut off after 24 characters; the plugin "
+			+ "tells you in chat what your code became. 'Use dev database paths' has no effect while a "
+			+ "room code is set — test with a throwaway code instead.",
+		position = 4,
+		section = connectionSection
+	)
+	default String roomCode()
+	{
+		return "";
+	}
+
+	@ConfigItem(
 		keyName = "trackingEnabled",
 		name = "Enable tracking",
 		description = "Master on/off switch. When off, no kills, loot or presence are sent anywhere.",
 		position = 4,
-		warning = "This uploads your OSRS display name, boss kill counts and loot data to the third-party "
-			+ "Firebase database you configured. Only enable it if you consent to that. Continue?"
+		warning = "This uploads your OSRS display name, boss kill counts and loot data (item name, item "
+			+ "ID, quantity and GE value) to the third-party Firebase database you configured. Only "
+			+ "enable it if you consent to that. Continue?"
 	)
 	default boolean trackingEnabled()
 	{
@@ -140,7 +161,8 @@ public interface OsgsConfig extends Config
 		name = "Use dev database paths",
 		description = "Write to gamenight_dev/plugin/* instead of gamenight/plugin/*, so plugin changes "
 			+ "can be tested against the same database without touching live session data. Leave off "
-			+ "unless you are developing the plugin.",
+			+ "unless you are developing the plugin. Has no effect while a room code is set — a "
+			+ "throwaway room code is the dev sandbox for room paths.",
 		position = 8,
 		section = connectionSection
 	)

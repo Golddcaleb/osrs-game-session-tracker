@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -67,6 +68,16 @@ public class OsgsPlugin extends Plugin
 	 */
 	private static final String ROOT_LIVE = "gamenight/plugin";
 	private static final String ROOT_DEV = "gamenight_dev/plugin";
+
+	/**
+	 * Root for the opt-in room system. When {@link OsgsConfig#roomCode()} sanitizes to a non-empty
+	 * code, every write moves under {@code rooms/<code>/} and the {@code gamenight*} roots are not
+	 * written at all. A blank code is the default and reproduces v1.2.0 behaviour exactly.
+	 */
+	private static final String ROOT_ROOM = "rooms";
+
+	/** Room codes are truncated to this many characters after sanitization. */
+	static final int ROOM_CODE_MAX_LENGTH = 24;
 
 	private static final long HEARTBEAT_SECONDS = 60L;
 
@@ -295,6 +306,9 @@ public class OsgsPlugin extends Plugin
 			case "playerName":
 				resolvePlayerName();
 				break;
+			case "roomCode":
+				announceRoomCode(event.getNewValue());
+				break;
 			case "markSessionStart":
 				if (Boolean.parseBoolean(event.getNewValue()))
 				{
@@ -405,11 +419,7 @@ public class OsgsPlugin extends Plugin
 			// by a factor of qty (200 law runes stored as 24,000 each, displayed as 4.8M).
 			final long gp = itemManager.getItemPrice(id);
 
-			final JsonObject item = new JsonObject();
-			item.addProperty("name", name);
-			item.addProperty("qty", qty);
-			item.addProperty("gp", gp);
-			items.add(item);
+			items.add(buildLootItem(name, qty, gp, id));
 		}
 
 		if (items.size() == 0)
@@ -419,6 +429,31 @@ public class OsgsPlugin extends Plugin
 
 		postTimeline(buildLootPayload(playerName, sourceName, sourceType,
 			normalizeBoss(sourceName), System.currentTimeMillis(), items));
+	}
+
+	/**
+	 * Builds one entry of the {@code items} array. Pure and static so the schema contract shared
+	 * with the web tool can be unit tested.
+	 * <p>
+	 * {@code itemId} (added in 1.3.0) is appended after the three original keys, so the
+	 * {@code {name, qty, gp}} prefix stays byte-identical to what v1.2.0 wrote. It is the
+	 * RuneLite/OSRS item ID, which lets the dashboard resolve icons and per-item overrides exactly
+	 * instead of by name. It is omitted entirely when no positive ID is available, rather than
+	 * written as a placeholder {@code 0} — Firebase drops absent keys, and the dashboard treats a
+	 * missing {@code itemId} as "use the name-based path", which is also what every manually
+	 * entered drop will always look like.
+	 */
+	static JsonObject buildLootItem(@Nullable String name, int qty, long gp, int itemId)
+	{
+		final JsonObject item = new JsonObject();
+		item.addProperty("name", name);
+		item.addProperty("qty", qty);
+		item.addProperty("gp", gp);
+		if (itemId > 0)
+		{
+			item.addProperty("itemId", itemId);
+		}
+		return item;
 	}
 
 	/**
@@ -443,20 +478,78 @@ public class OsgsPlugin extends Plugin
 		return payload;
 	}
 
-	/** Pure and static so the live/dev split can be unit tested. */
-	static String pathTimeline(boolean dev)
+	/**
+	 * Resolves the root every write hangs off. Pure and static so the live/dev/room split can be
+	 * unit tested.
+	 * <p>
+	 * A room code wins over the dev toggle: rooms are a separate namespace with no live data in it
+	 * yet, so the dev sandbox for a room path is simply a throwaway code. A blank — or entirely
+	 * illegal — room code falls back to the live/dev roots, which is the default and the exact
+	 * v1.2.0 behaviour.
+	 */
+	static String pathRoot(boolean dev, @Nullable String rawRoomCode)
 	{
-		return (dev ? ROOT_DEV : ROOT_LIVE) + "/timeline";
+		final String code = sanitizeRoomCode(rawRoomCode);
+		if (code != null)
+		{
+			return ROOT_ROOM + "/" + code;
+		}
+		return dev ? ROOT_DEV : ROOT_LIVE;
 	}
 
-	static String pathStartMarker(boolean dev)
+	static String pathTimeline(boolean dev, @Nullable String rawRoomCode)
 	{
-		return (dev ? ROOT_DEV : ROOT_LIVE) + "/session/startMarker";
+		return pathRoot(dev, rawRoomCode) + "/timeline";
 	}
 
-	static String pathPresence(boolean dev)
+	static String pathStartMarker(boolean dev, @Nullable String rawRoomCode)
 	{
-		return (dev ? ROOT_DEV : ROOT_LIVE) + "/presence";
+		return pathRoot(dev, rawRoomCode) + "/session/startMarker";
+	}
+
+	static String pathPresence(boolean dev, @Nullable String rawRoomCode)
+	{
+		return pathRoot(dev, rawRoomCode) + "/presence";
+	}
+
+	/**
+	 * Normalizes a user-typed room code into something usable as a Firebase path key, or
+	 * {@code null} when nothing usable is left.
+	 * <p>
+	 * Firebase keys may not contain {@code . # $ [ ] /}, and a code that ends up in a URL should
+	 * not need escaping either, so rather than blacklisting those six characters this whitelists
+	 * {@code [a-z0-9-_]}. The rules, in order:
+	 * <ol>
+	 *     <li>trim surrounding whitespace;</li>
+	 *     <li>lowercase using {@link Locale#ROOT}, so a Turkish locale cannot turn {@code I} into a
+	 *     dotless {@code i} that is then stripped — codes are case-insensitive, so {@code "ABC"}
+	 *     and {@code "abc"} are the same room;</li>
+	 *     <li>strip every character outside {@code [a-z0-9-_]} — an interior space, a dot or a
+	 *     slash is dropped, never escaped and never left to break the path;</li>
+	 *     <li>truncate to {@link #ROOM_CODE_MAX_LENGTH} characters.</li>
+	 * </ol>
+	 * If nothing survives ({@code ""}, {@code "..."}, {@code "///"}), the result is {@code null}
+	 * and the caller falls back to the legacy root — a code that sanitizes away is treated as no
+	 * code, never as an empty path segment.
+	 */
+	@Nullable
+	static String sanitizeRoomCode(@Nullable String raw)
+	{
+		if (raw == null)
+		{
+			return null;
+		}
+		final String lower = raw.trim().toLowerCase(Locale.ROOT);
+		final StringBuilder code = new StringBuilder(ROOM_CODE_MAX_LENGTH);
+		for (int i = 0; i < lower.length() && code.length() < ROOM_CODE_MAX_LENGTH; i++)
+		{
+			final char c = lower.charAt(i);
+			if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+			{
+				code.append(c);
+			}
+		}
+		return code.length() == 0 ? null : code.toString();
 	}
 
 	private void postTimeline(JsonObject payload)
@@ -470,7 +563,7 @@ public class OsgsPlugin extends Plugin
 		{
 			return;
 		}
-		fb.post(pathTimeline(config.devPaths()), payload.toString());
+		fb.post(pathTimeline(config.devPaths(), config.roomCode()), payload.toString());
 	}
 
 	private void sendHeartbeat()
@@ -489,7 +582,7 @@ public class OsgsPlugin extends Plugin
 		{
 			return;
 		}
-		fb.put(pathPresence(config.devPaths()) + "/" + sanitizeKey(name),
+		fb.put(pathPresence(config.devPaths(), config.roomCode()) + "/" + sanitizeKey(name),
 			Long.toString(System.currentTimeMillis()));
 	}
 
@@ -501,7 +594,8 @@ public class OsgsPlugin extends Plugin
 			sendChatMessage("Set a Firebase URL before marking a session start.");
 			return;
 		}
-		fb.put(pathStartMarker(config.devPaths()), Long.toString(System.currentTimeMillis()));
+		fb.put(pathStartMarker(config.devPaths(), config.roomCode()),
+			Long.toString(System.currentTimeMillis()));
 		sendChatMessage("Game session start marked.");
 	}
 
@@ -590,6 +684,25 @@ public class OsgsPlugin extends Plugin
 	private String normalizeBoss(@Nullable String raw)
 	{
 		return normalizeBoss(trackedBosses, raw);
+	}
+
+	/**
+	 * Sanitization is lossy, so tell the player what their code actually became. Typing "My Room",
+	 * silently landing in "myroom", and never meeting the friend who typed "my-room" is exactly the
+	 * failure this is here to make visible.
+	 */
+	private void announceRoomCode(@Nullable String raw)
+	{
+		final String code = sanitizeRoomCode(raw);
+		if (code == null)
+		{
+			log.info("OSGST: room code cleared - writing to the default path.");
+			sendChatMessage("Room code cleared. Writing to the default path.");
+			return;
+		}
+		final String root = ROOT_ROOM + "/" + code;
+		log.info("OSGST: room code set - writing to {}/", root);
+		sendChatMessage("Room code set to '" + code + "'. Writing to " + root + "/");
 	}
 
 	private void sendChatMessage(String message)

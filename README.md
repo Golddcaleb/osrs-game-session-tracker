@@ -7,8 +7,10 @@ detects boss kills and loot, and mirrors them into a shared Firebase Realtime Da
 so the web tool can show a live session timeline and online presence.
 
 > ⚠ **Third-party data notice.** This plugin submits your OSRS display name, boss kill
-> counts and loot data to a **personal Firebase Realtime Database that you configure** —
-> a third-party server not controlled by RuneLite or Jagex. Nothing is sent until you
+> counts and loot data (item name, item ID, quantity and GE value, plus the name and type
+> of whatever dropped it) to a **personal Firebase Realtime Database that you configure** —
+> a third-party server not controlled by RuneLite or Jagex. If you set the optional room
+> code, that code is sent too, as part of the destination path. Nothing is sent until you
 > enter a Firebase URL, and nothing is sent while *Enable tracking* is off. The plugin
 > never reads other players' data and never modifies the game.
 
@@ -18,7 +20,7 @@ so the web tool can show a live session timeline and online presence.
   records a kill event when the boss matches the tracked list.
 - **Loot detection** — listens to RuneLite's `LootReceived` (the single authoritative loot
   event, covering NPC kills as well as chest/event sources) and records **every** drop with
-  its GE value, scoped to the **local player only**. Nothing is filtered out: slayer trash,
+  its item ID and GE value, scoped to the **local player only**. Nothing is filtered out: slayer trash,
   superior spawns and pickpocketing all get sent, tagged with their raw `source` and
   `sourceType`. Matching the boss list only adds a `bossName` field — it is no longer a gate.
 - **Presence heartbeat** — every 60 seconds, writes a timestamp so the web tool can show
@@ -41,13 +43,14 @@ Open the plugin's config panel in RuneLite:
 | **Send presence heartbeat** | Toggle the 60s online heartbeat. |
 | **Custom bosses / NPCs** | Comma-separated extra names to track beyond the presets. Only affects `bossName` enrichment — loot is sent either way. |
 | **Mark Session Start** | Tick to stamp the session start time; it resets itself like a button. |
-| **Use dev database paths** | Write under `gamenight_dev/plugin/` instead of `gamenight/plugin/`, so plugin changes can be tested against the same database without touching live session data. |
+| **Room code (optional)** | Blank by default, which is the normal case. When set, everything is written under `rooms/<code>/` instead of the default path. Sanitized — see [Room codes](#room-codes). |
+| **Use dev database paths** | Write under `gamenight_dev/plugin/` instead of `gamenight/plugin/`, so plugin changes can be tested against the same database without touching live session data. **No effect while a room code is set** — use a throwaway code instead. |
 
 ## Firebase paths written
 
-The plugin only ever writes under `gamenight/plugin/` (or `gamenight_dev/plugin/` with *Use dev
-database paths* on). The existing web-tool schema under `gamenight/` (`meta`, `steps`, `session`,
-`wom`, `photos`, `bigTickets`) is **never touched**.
+With no room code (the default), the plugin only ever writes under `gamenight/plugin/` — or
+`gamenight_dev/plugin/` with *Use dev database paths* on. The existing web-tool schema under
+`gamenight/` (`meta`, `steps`, `session`, `wom`, `photos`, `bigTickets`) is **never touched**.
 
 ```
 gamenight/plugin/
@@ -55,6 +58,37 @@ gamenight/plugin/
   session/startMarker  # unix ms (PUT)
   presence/<player>    # heartbeat unix ms (PUT)
 ```
+
+With a room code set, the same three paths move under that room, and nothing is written to
+`gamenight/plugin/` at all — there is no dual-writing:
+
+```
+rooms/<code>/
+  timeline/<pushKey>
+  session/startMarker
+  presence/<player>
+```
+
+### Room codes
+
+The field is **blank by default** and blank behaves exactly as v1.2.0 did. A typed code is
+normalized before it ever reaches a path, because Firebase keys may not contain
+`.` `#` `$` `[` `]` `/`:
+
+1. trim surrounding whitespace;
+2. lowercase (`Locale.ROOT`), so codes are case-insensitive — `ABC` and `abc` are one room;
+3. strip every character outside `[a-z0-9-_]` — this removes all six forbidden characters and
+   interior spaces, so `My Room` becomes `myroom`. Illegal characters are **dropped, never
+   escaped**;
+4. truncate to **24** characters.
+
+A code that sanitizes down to nothing (`""`, `"   "`, `"..."`, `"///"`) is treated as *no code*
+and falls back to the default path — an empty path segment is never produced. Because step 3 is
+lossy, the plugin prints the effective code to game chat whenever you change the field, so
+`My Room` → `myroom` is visible rather than silent.
+
+A set room code takes precedence over *Use dev database paths*: rooms are a separate namespace,
+so a throwaway code is the dev sandbox for room paths.
 
 Event shapes:
 
@@ -65,12 +99,12 @@ Event shapes:
 // loot — sent for every source
 { "type": "loot", "player": "Golddcaleb", "source": "General Graardor", "sourceType": "NPC",
   "bossName": "Bandos", "ts": 1720000000000,
-  "items": [ { "name": "Bandos chestplate", "qty": 1, "gp": 15000000 } ] }
+  "items": [ { "name": "Bandos chestplate", "qty": 1, "gp": 15000000, "itemId": 11832 } ] }
 
 // loot from an off-list source — bossName is null, the web tool groups it by `source`
 { "type": "loot", "player": "Golddcaleb", "source": "Cave horror", "sourceType": "NPC",
   "bossName": null, "ts": 1720000000000,
-  "items": [ { "name": "Big bones", "qty": 1, "gp": 320 } ] }
+  "items": [ { "name": "Big bones", "qty": 1, "gp": 320, "itemId": 532 } ] }
 ```
 
 - `source` — the raw in-game source name, unmodified, always present. Note it can differ from
@@ -79,6 +113,11 @@ Event shapes:
   `UNKNOWN`. Always present.
 - `bossName` — the web tool's display name when the source matches the tracked list, else JSON
   `null` (Firebase drops null keys, so the stored event simply has no `bossName`).
+- `items[].itemId` — **added in 1.3.0.** The RuneLite/OSRS item ID, appended *after* `name`,
+  `qty` and `gp` so the original three-key prefix is byte-identical to what 1.2.0 wrote. It is
+  omitted rather than written as `0` when no ID is available, so consumers must treat a missing
+  `itemId` as key absence and fall back to the name — which is what manually entered drops will
+  always look like.
 
 This shape is a contract shared verbatim with the web tool and is locked by
 `OsgsLootPayloadTest`; change one side and you must change the other.
@@ -112,6 +151,12 @@ Plugin Hub builds with **Java 11**, so build locally with a JDK that Gradle 8.10
   `sourceType` populated. Eyeball the raw JSON in the Firebase console against the shapes above.
 - In-game: confirm the kill-count path is unaffected — a kill-count line should still only post
   when the boss is on the tracked list.
+- In-game: with the room code **blank**, confirm loot events carry `itemId` and that every other
+  field is unchanged, and that writes still land on the legacy path.
+- In-game: set a room code and confirm writes land under `rooms/<code>/` and *nowhere else* —
+  nothing new should appear under `gamenight/plugin/` or `gamenight_dev/plugin/`.
+- Confirm the live web tool still works normally against the new plugin. That is the
+  backward-compatibility proof that matters; the tests only lock the shape.
 
 ## Plugin Hub compliance
 
