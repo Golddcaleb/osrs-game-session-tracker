@@ -147,8 +147,10 @@ public interface OsgsConfig extends Config
 	@ConfigItem(
 		keyName = "markSessionStart",
 		name = "Mark Session Start",
-		description = "Tick this to stamp the current time as the session start in Firebase. It resets "
-			+ "itself automatically, acting like a button.",
+		description = "Tick this to stamp the current time as the session start in Firebase. The "
+			+ "checkbox does not untick itself, so you may need to click it twice. The confirmation "
+			+ "is the '[OSGST] Game session start marked.' line in your chat, not the state of the "
+			+ "checkbox.",
 		position = 7
 	)
 	default boolean markSessionStart()

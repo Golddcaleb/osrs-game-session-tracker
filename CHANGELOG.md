@@ -46,6 +46,24 @@ current web tool.
 - Data disclosure text updated in the Hub description, the config panel's notice section,
   and the tracking-toggle consent warning, to name item IDs and the optional room code.
 
+### Known issue, documented rather than fixed
+
+- **Mark Session Start fires on every *other* click.** The checkbox never unticks itself
+  visually, so the widget and the stored value desync and every second click is swallowed
+  before it reaches the plugin. The confirmation that it actually ran is the
+  `[OSGST] Game session start marked.` chat line, not the checkbox state.
+  - Not new in 1.3.0 — the code is byte-identical on `e6049c3`. It is not a failing config
+    write either: the store is updated and `ConfigChanged` is posted. The break is in the UI
+    write-back, because RuneLite's `ConfigPanel` subscribes to `PluginChanged`,
+    `ExternalPluginsChanged` and `ProfileChanged` but **not** `ConfigChanged`, so nothing
+    re-syncs a widget whose value changed underneath it.
+  - 1.3.0 only adds the caveat to the config description, because this release is otherwise
+    purely additive. **Redesigning the control — plain toggle versus keeping the store reset
+    and accepting the double click — is deliberately deferred to 1.4.0.** It is a decision
+    that has been made and postponed, not an oversight to rediscover.
+  - Full root cause, with the RuneLite source references, is in
+    `plugin-hub-submission/RELEASE-v1.3.0.md` under "Check B findings".
+
 ### Unchanged
 
 - `BOSS_NAMES` and `BOSS_ALIASES` are untouched and remain byte-identical to the web tool's

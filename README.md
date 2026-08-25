@@ -42,7 +42,7 @@ Open the plugin's config panel in RuneLite:
 | **Enable tracking** | Master on/off. When off, nothing is sent anywhere. |
 | **Send presence heartbeat** | Toggle the 60s online heartbeat. |
 | **Custom bosses / NPCs** | Comma-separated extra names to track beyond the presets. Only affects `bossName` enrichment — loot is sent either way. |
-| **Mark Session Start** | Tick to stamp the session start time; it resets itself like a button. |
+| **Mark Session Start** | Tick to stamp the session start time. The checkbox does not untick itself, so you may need to click it twice; the confirmation is the `[OSGST] Game session start marked.` chat line, not the checkbox state. See [CHANGELOG.md](CHANGELOG.md) — a redesign is deferred to 1.4.0. |
 | **Room code (optional)** | Blank by default, which is the normal case. When set, everything is written under `rooms/<code>/` instead of the default path. Sanitized — see [Room codes](#room-codes). |
 | **Use dev database paths** | Write under `gamenight_dev/plugin/` instead of `gamenight/plugin/`, so plugin changes can be tested against the same database without touching live session data. **No effect while a room code is set** — use a throwaway code instead. |
 
